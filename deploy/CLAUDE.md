@@ -80,7 +80,7 @@ This file is "how do I run it / change it."
     25 5 * * * cd /opt/dhaka-kacchi/dhaka_kacchi_ai_harness/deploy && docker compose run --rm warehouse make ingest-posthog >> /opt/dhaka-kacchi/logs/ingest-posthog.log 2>&1
     30 5 * * * cd /opt/dhaka-kacchi/dhaka_kacchi_ai_harness/deploy && docker compose run --rm warehouse make ingest-search-console >> /opt/dhaka-kacchi/logs/ingest-search-console.log 2>&1
     40 5 * * * cd /opt/dhaka-kacchi/dhaka_kacchi_ai_harness/deploy && docker compose run --rm warehouse make ingest-social-followers >> /opt/dhaka-kacchi/logs/ingest-social-followers.log 2>&1
-    30 5 * * * cd /opt/dhaka-kacchi/dhaka_kacchi_ai_harness/deploy && docker compose run --rm warehouse make refresh-social-share >> /opt/dhaka-kacchi/logs/refresh-social-share.log 2>&1
+    50 5 * * * cd /opt/dhaka-kacchi/dhaka_kacchi_ai_harness/deploy && docker compose run --rm warehouse make refresh-social-share >> /opt/dhaka-kacchi/logs/refresh-social-share.log 2>&1
     15 6 * * * cd /opt/dhaka-kacchi/dhaka_kacchi_ai_harness/deploy && docker compose run --rm warehouse make run-detectors >> /opt/dhaka-kacchi/logs/detectors.log 2>&1
     ```
     The events job runs at :05, not :00 - offset from ingest-direct so the two
@@ -210,7 +210,7 @@ This file is "how do I run it / change it."
     deploy. After adding a source, check its log the next morning.
 
     `refresh-social-share` (ops/refresh_social_share.py, see this file's own
-    "Social share database" section) runs at 5:30am, after Threads lands
+    "Social share database" section) runs at 5:50am, after Threads lands
     but before the detectors - same reasoning as the ingest jobs above:
     reading `warehouse` before that day's posts have landed would ship a
     stale mirror to the collaborator who reads it.
@@ -343,16 +343,28 @@ as above applies.
 ## Social share database
 
 A separate Postgres database (`social_share`, own Postgres instance, own
-databases list alongside `ordering`/`warehouse`) holding one clean,
-read-only table — `social_post_metrics`, one row per organic Instagram/
-Facebook/Threads post plus its latest engagement metrics — decoupled from
-the live warehouse specifically so it can be handed to an outside
-collaborator. See `ops/refresh_social_share.py` for the refresh job and
+databases list alongside `ordering`/`warehouse`) holding a clean, read-only
+copy of the organic social data, decoupled from the live warehouse
+specifically so it can be handed to an outside collaborator:
+
+| Table | One row per |
+|---|---|
+| `social_post_metrics` | Instagram/Facebook/Threads post, latest numbers (the original table; its shape is a contract, don't change it) |
+| `posts` | post or video, YouTube included |
+| `post_metrics_history` | post per daily reading, running totals |
+| `follower_history` | platform per day |
+| `youtube_channel_daily`, `youtube_video_daily`, `youtube_traffic_daily` | day / video per day / traffic source per day |
+
+The reader-facing guide is `docs/social-share-guide.html` (published as a
+Claude artifact); update both when a table changes.
+
+In every table but the first, NULL means "this platform does not report it".
+Orders, customers, website visitors and raw payloads are deliberately absent. See `ops/refresh_social_share.py` for the refresh job and
 `warehouse/config.py`'s `SocialShareTargetSettings` for how it connects.
 
 **Why a separate database, not a narrower role on `warehouse`:** a leaked
 reader password or a sloppy query in this arrangement can only ever expose
-this one derived table — structurally, not by convention — never anything
+this derived social data — structurally, not by convention — never anything
 in the same database as real orders or customer data. The collaborator's
 Postgres role (`social_share_reader`) also cannot even *connect* to
 `ordering` or `warehouse` (see the `REVOKE CONNECT ... FROM PUBLIC` lines
@@ -414,10 +426,27 @@ on missing table grants).
 4. Add the cron entry — after the ingest jobs land fresh data, before
    `run-detectors`:
    ```
-   30 5 * * * cd /opt/dhaka-kacchi/dhaka_kacchi_ai_harness/deploy && docker compose run --rm warehouse make refresh-social-share >> /opt/dhaka-kacchi/logs/refresh-social-share.log 2>&1
+   50 5 * * * cd /opt/dhaka-kacchi/dhaka_kacchi_ai_harness/deploy && docker compose run --rm warehouse make refresh-social-share >> /opt/dhaka-kacchi/logs/refresh-social-share.log 2>&1
    ```
 
-### Giving the collaborator a way in
+### Adding the history, follower and YouTube tables (once, existing databases)
+
+Added 2026-12-15. `postgres-init/` never re-runs on an existing volume, so
+apply the file by hand **before** merging to main, from the Mac (the server
+does not have the file until the merge deploys it). Safe to repeat:
+```bash
+ssh deploy@<vps-host> 'cd /opt/dhaka-kacchi/dhaka_kacchi_ai_harness/deploy && docker compose exec -T postgres psql -U postgres' < deploy/postgres-init/02-social-share-tables.sql
+```
+After the deploy, move the cron entry from 5:30 to 5:50 (followers are only
+read at 5:40) and fill the tables once by hand, as in step 3 above. If the
+tables are missing, the job still refreshes `social_post_metrics`, then exits
+1 with the fix in its message.
+
+### Giving a collaborator a way in
+
+The first collaborator uses `social_share_reader` itself. **Everyone after that
+gets their own login**, so one person can be removed without touching the rest -
+see "Adding another person" below.
 
 The Postgres port is loopback-only (`127.0.0.1:5432`, see docker-compose.yml)
 — nothing external reaches it today, by design. Rather than opening a public
@@ -458,7 +487,28 @@ secrets are needed to reach the data (this SSH key, plus the
    The tunnel needs to stay running (a second terminal, or `-f` to
    background it) while they query.
 
-### Revoking access later
+### Adding another person
+
+They make a key as in step 2 above and send the **public** half. On the VPS,
+from `deploy/` (lowercase name, letters only):
+```bash
+NAME=anna
+PW=$(openssl rand -hex 24)
+docker compose exec -T postgres psql -U postgres -c "CREATE ROLE share_$NAME LOGIN PASSWORD '$PW' IN ROLE social_share_reader"
+echo "share_$NAME  $PW"
+```
+Then append their key. **`tee -a`, never plain `tee`**: without `-a` everyone
+else's key is erased. `permitopen` limits the tunnel to Postgres; without it
+the key can reach any port listening on the server's localhost.
+```bash
+echo 'restrict,port-forwarding,permitopen="localhost:5432" ssh-ed25519 AAAA... anna' | sudo tee -a /home/datashare/.ssh/authorized_keys
+```
+They connect as in step 4, with user `share_anna` and their own password.
+
+To remove them: `DROP ROLE share_anna;` and delete their line from
+`authorized_keys`.
+
+### Revoking the first collaborator's access
 
 Two independent things to pull, either one is sufficient on its own:
 - Remove their line from `/home/datashare/.ssh/authorized_keys` (or
