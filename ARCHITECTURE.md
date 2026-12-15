@@ -681,7 +681,8 @@ A "data product" pattern for handing organic social post data to an outside
 collaborator without giving them any access to the live warehouse: `social_share` is a
 genuinely separate Postgres database (own entry in Postgres's own list of databases,
 alongside `ordering`/`warehouse` — not a schema or a narrower role inside `warehouse`)
-holding one flat, read-only table (`social_post_metrics`), refreshed daily on cron by
+holding a read-only copy of posts, metric history, follower counts and YouTube analytics
+(plus the original flat `social_post_metrics`), refreshed daily on cron by
 `ops/refresh_social_share.py`. The collaborator's Postgres role (`social_share_reader`)
 cannot even *connect* to `ordering` or `warehouse` — `REVOKE CONNECT ... FROM PUBLIC`
 closes the default-open door Postgres otherwise leaves for any authenticated role,

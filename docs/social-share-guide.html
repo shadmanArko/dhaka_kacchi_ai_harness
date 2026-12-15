@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dhaka Kacchi social data guide</title>
+<meta name="claude:search" content="A guide to the Dhaka Kacchi shared social media database: what each table holds, how the tables connect, which numbers each platform reports, known gaps, how to connect, and ready-to-run SQL queries. A data dictionary with a table diagram, dark charcoal with gold.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600&family=DM+Sans:wght@400;500;700&display=swap">
+<style>
+:root{color-scheme:dark;--bg:#201d1e;--deep:#161314;--up:#2b2627;--gold:#c9a04d;--ink:#f3ebdd;--soft:#a89f92;--line:rgb(201 160 77 / .25)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "DM Sans",system-ui,sans-serif;overflow-x:clip}
+html{scroll-padding-top:24px}
+section,header,footer{padding:clamp(28px,4vw,56px) max(5vw,16px)}
+section>*,header>*,footer>*{max-width:1120px;margin-inline:auto}
+section:nth-of-type(odd){background:var(--deep)}
+h1,h2{font-family:"Cormorant Garamond",Georgia,serif;font-weight:600;line-height:1.08;margin-block:0 16px;text-wrap:balance}
+h1{font-size:clamp(34px,6vw,52px)}h2{font-size:clamp(27px,4vw,36px)}
+p{margin-block:0 16px}header p,section>p{max-width:1120px}p span{display:block;max-width:68ch}
+a{color:var(--gold)}nav{display:flex;gap:22px;overflow-x:auto;padding-block:6px}nav a{flex:none;padding-block:10px}
+figure{margin-block:24px 0}figcaption{color:var(--soft);font-size:14px;margin-top:10px}
+.scroll,pre{overflow-x:auto}svg{display:block;width:100%;min-width:680px;height:auto;color:var(--ink)}
+table{width:100%;border-collapse:collapse;font-size:15px}th,td{text-align:start;vertical-align:top;padding:11px 14px 11px 0;border-bottom:1px solid var(--line)}th{color:var(--gold);font-weight:500}
+code,pre{font:14px/1.55 ui-monospace,Menlo,monospace}td:first-child code{color:var(--gold)}
+pre{background:var(--up);padding:16px;margin:0}
+.q{margin-block:26px}.q div{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:8px}
+button{flex:none;min-height:44px;padding:0 18px;background:var(--gold);color:var(--bg);border:0;font:500 15px "DM Sans",sans-serif;cursor:pointer}
+button:focus-visible,a:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
+li{margin-bottom:10px;max-width:72ch}ul,ol{padding-inline-start:22px}
+.matrix td:not(:first-child){color:var(--soft)}.matrix td.y{color:var(--ink);font-weight:700}
+footer{color:var(--soft);font-size:14px}
+@media(max-width:600px){table{font-size:14px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{border:0;padding:2px 0}}
+</style></head><body>
+<header>
+<h1>Every Dhaka Kacchi post, and how it performed</h1>
+<p><span>This database holds 726 posts from Instagram, Facebook, Threads and YouTube, with daily readings of their numbers since 23 September 2026. It is a read-only copy that refreshes every morning. Counts on this page are as of 8 December 2026.</span></p>
+<nav aria-label="Sections"><a href="#tables">Tables</a><a href="#platforms">What each platform reports</a><a href="#rules">Before you calculate</a><a href="#connect">Connect</a><a href="#queries">Queries</a></nav>
+<figure><div class="scroll"><svg viewBox="0 0 900 372" role="img" aria-label="posts connects by id to post_metrics_history, youtube_video_daily and social_post_metrics. follower_history, youtube_channel_daily and youtube_traffic_daily describe whole accounts and connect by platform and day.">
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" fill="#c9a04d"/></marker></defs>
+<g fill="#2b2627" stroke="#c9a04d" stroke-opacity=".5"><rect x="590" y="14" width="296" height="62"/><rect x="590" y="96" width="296" height="62"/><rect x="590" y="178" width="296" height="62"/><rect x="14" y="296" width="276" height="62"/><rect x="312" y="296" width="276" height="62"/><rect x="610" y="296" width="276" height="62"/></g>
+<rect x="14" y="66" width="250" height="122" fill="#c9a04d"/>
+<g stroke="#c9a04d" stroke-width="1.5" fill="none" marker-end="url(#a)"><path d="M264 127H430V45H588"/><path d="M264 127H588"/><path d="M264 127H430V209H588"/></g>
+<g fill="#201d1e" font-family="DM Sans,sans-serif"><text x="32" y="102" font-size="22" font-weight="700">posts</text><text x="32" y="128" font-size="14">platform, type, date,</text><text x="32" y="147" font-size="14">caption, link</text><text x="32" y="172" font-size="14">726 posts</text></g>
+<g fill="currentColor" font-family="DM Sans,sans-serif" font-size="16" font-weight="700"><text x="606" y="40">post_metrics_history</text><text x="606" y="122">youtube_video_daily</text><text x="606" y="204">social_post_metrics</text><text x="30" y="322">follower_history</text><text x="328" y="322">youtube_channel_daily</text><text x="626" y="322">youtube_traffic_daily</text></g>
+<g fill="#a89f92" font-family="DM Sans,sans-serif" font-size="13.5"><text x="606" y="62">each post, each day: 43,152 readings</text><text x="606" y="144">each video, each day: 204 rows</text><text x="606" y="226">latest numbers only: 680 posts</text><text x="30" y="344">each platform, each day</text><text x="328" y="344">whole channel, each day</text><text x="626" y="344">how viewers found it, each day</text><text x="444" y="36">id = post_id</text><text x="444" y="118">id = post_id</text><text x="444" y="200">id = id</text><text x="14" y="278">Whole accounts, not single posts: match these by platform and day</text></g>
+</svg></div><figcaption>Start from posts. Three tables add numbers to a post through its id; the bottom three describe whole accounts.</figcaption></figure>
+</header>
+
+<section id="tables"><h2>Seven tables, each with one kind of row</h2>
+<table class="stack"><thead><tr><th>Table</th><th>One row is</th><th>What you get</th></tr></thead><tbody>
+<tr><td><code>posts</code></td><td>One post or video</td><td>Platform, type (reel, image, video, carousel, short), time posted, caption and public link.</td></tr>
+<tr><td><code>post_metrics_history</code></td><td>One post at one reading, about daily</td><td>Views, impressions, reach, likes, comments, shares, saves and clicks so far. Shows how a post grew.</td></tr>
+<tr><td><code>follower_history</code></td><td>One platform on one day</td><td>Follower count, since 8 October 2026.</td></tr>
+<tr><td><code>youtube_video_daily</code></td><td>One video on one day</td><td>Views, watch minutes, average view length, subscribers gained and lost, likes, comments and shares that day.</td></tr>
+<tr><td><code>youtube_channel_daily</code></td><td>One day</td><td>The same numbers for the whole channel.</td></tr>
+<tr><td><code>youtube_traffic_daily</code></td><td>One way of finding the channel on one day</td><td>Views and watch minutes by source, such as the Shorts feed or YouTube search.</td></tr>
+<tr><td><code>social_post_metrics</code></td><td>One Instagram, Facebook or Threads post</td><td>Everything about the post and its latest numbers in one flat table. The quickest start, but unreported numbers show as 0 here and YouTube is not included.</td></tr>
+</tbody></table></section>
+
+<section id="platforms"><h2>Platforms do not all report the same numbers</h2>
+<p><span>In <code>post_metrics_history</code> an empty value means the platform does not report that number. A 0 means it really was zero.</span></p>
+<div class="scroll"><table class="matrix" style="min-width:600px"><thead><tr><th>Number</th><th>Instagram</th><th>Facebook</th><th>Threads</th><th>YouTube</th></tr></thead><tbody id="m"></tbody></table></div></section>
+
+<section id="rules"><h2>Five things to know before you calculate</h2>
+<ul>
+<li><strong>History readings are running totals.</strong> Never add them together. Take the latest, or subtract one day from another.</li>
+<li><strong>YouTube daily rows are for that day only.</strong> Those can be added up, except <code>avg_view_seconds</code>, which is an average. YouTube keeps correcting the last few days.</li>
+<li><strong>Do not rank platforms against each other by one number.</strong> Facebook impressions, Threads views and YouTube views are counted differently. Compare posts within one platform.</li>
+<li><strong>Older posts have no early history.</strong> Posts go back to April 2026, but readings start on 23 September. Their first days were never recorded.</li>
+<li><strong>Threads has no readings after 22 November 2026</strong> in the data checked for this page. Treat its later numbers as missing, not flat.</li>
+</ul>
+<p><span>There are no orders, customers or website visitors here. Posts cannot yet be traced to website visits or sales.</span></p></section>
+
+<section id="connect"><h2>Connect in four steps</h2>
+<ol>
+<li>Create a key on your own computer: <code>ssh-keygen -t ed25519 -f ~/.ssh/dk_social</code></li>
+<li>Send the contents of <code>~/.ssh/dk_social.pub</code> to Dhaka Kacchi. Never send the file without <code>.pub</code>. You get back a server address, a user name and a password.</li>
+<li>Open the tunnel and leave the window open. It prints nothing when it works: <code>ssh -N -L 5433:localhost:5432 -i ~/.ssh/dk_social datashare@SERVER</code></li>
+<li>In DBeaver or any PostgreSQL tool, connect to host <code>localhost</code>, port <code>5433</code>, database <code>social_share</code>, with your user name and password.</li>
+</ol>
+<p><span>Your login can read these tables and nothing else. Column descriptions also appear inside DBeaver.</span></p></section>
+
+<section id="queries"><h2>Queries to start with</h2><div id="qs"></div></section>
+<footer><p>Dhaka Kacchi Berlin. Captions and links are from public posts. Please do not pass your login on.</p></footer>
+<script>{
+const Y='Yes',N='Not reported';
+const M=[['Views',N,N,'Under impressions',Y],['Impressions',N,Y,'Yes, these are views',N],['Reach (different people)',Y,Y,N,N],['Likes',Y,'Like reaction only',Y,Y],['Comments',Y,Y,'Yes, replies',Y],['Shares',Y,Y,Y,'In youtube_video_daily'],['Saves',Y,N,N,N],['Clicks',N,Y,N,N]];
+document.getElementById('m').innerHTML=M.map(r=>'<tr>'+r.map((c,i)=>`<td${i&&c.startsWith('Yes')?' class="y"':''}>${c}</td>`).join('')+'</tr>').join('');
+const Q=[['Which Instagram posts reached the most people?',`SELECT p.posted_at::date, p.content_type, h.reach, h.likes, h.saves, p.permalink
+FROM posts p
+JOIN LATERAL (
+  SELECT * FROM post_metrics_history
+  WHERE post_id = p.id ORDER BY captured_at DESC LIMIT 1
+) h ON true
+WHERE p.platform = 'instagram'
+ORDER BY h.reach DESC NULLS LAST
+LIMIT 10;`],['How many followers did each platform gain?',`SELECT platform,
+  (array_agg(followers ORDER BY day))[1]      AS first_count,
+  (array_agg(followers ORDER BY day DESC))[1] AS latest_count,
+  min(day) AS first_day, max(day) AS latest_day
+FROM follower_history
+GROUP BY platform;`],['How did a recent reel grow day by day?',`SELECT h.captured_at::date AS day, h.reach,
+  h.reach - lag(h.reach) OVER (ORDER BY h.captured_at) AS new_reach, h.likes
+FROM post_metrics_history h
+WHERE h.post_id = (
+  SELECT id FROM posts
+  WHERE content_type = 'reel' AND posted_at < now() - interval '14 days'
+  ORDER BY posted_at DESC LIMIT 1
+)
+ORDER BY h.captured_at;`],['How do viewers find the YouTube channel?',`SELECT source_type, sum(views) AS views, sum(watch_minutes) AS watch_minutes
+FROM youtube_traffic_daily
+GROUP BY source_type
+ORDER BY views DESC;`]];
+const box=document.getElementById('qs');
+for(const [t,q] of Q){const d=document.createElement('div');d.className='q';d.innerHTML='<div><strong></strong><button type="button">Copy</button></div><pre></pre>';d.querySelector('strong').textContent=t;d.querySelector('pre').textContent=q;const b=d.querySelector('button');b.setAttribute('aria-label','Copy query: '+t);b.onclick=async()=>{try{await navigator.clipboard.writeText(q);b.textContent='Copied'}catch{b.textContent='Select the text'}setTimeout(()=>b.textContent='Copy',1800)};box.append(d)}
+}</script></body></html>

@@ -4,10 +4,18 @@ outside collaborator over a tunnel-only SSH login + the social_share_reader
 role (SELECT-only). See deploy/CLAUDE.md's "Social share database" section
 for the full design and one-time setup.
 
+Two independent steps, each in its own transaction:
+  1. social_post_metrics - the original flat table (three platforms, latest
+     numbers only). Its shape is a contract with people already querying it.
+  2. the full product - posts, metric history, followers and YouTube
+     (deploy/postgres-init/02-social-share-tables.sql).
+Step 1 commits first, so a problem in step 2 (for example its tables not
+having been created yet) can never leave the original table stale.
+
 Full-refresh design (TRUNCATE then bulk insert), not incremental upsert:
-`social_share.social_post_metrics` is a derived data PRODUCT, not a source
-of truth, so mirroring the current state exactly is simpler and safer than
-merge logic that would need to handle rows that no longer exist upstream.
+this is a derived data PRODUCT, not a source of truth, so mirroring the
+current state exactly is simpler and safer than merge logic that would need
+to handle rows that no longer exist upstream.
 
 Run via `make refresh-social-share`, scheduled daily on cron after the
 ingest jobs land fresh data (deploy/CLAUDE.md) - a run before they finish
@@ -18,7 +26,9 @@ from __future__ import annotations
 
 import sys
 
-from sqlalchemy import create_engine, text
+import psycopg
+from sqlalchemy import Connection, create_engine, text
+from sqlalchemy.exc import SQLAlchemyError
 
 from warehouse.config import ConfigError, load_settings, load_social_share_target_settings
 
@@ -79,6 +89,112 @@ INSERT_SQL = """
          :impressions, :reach, :likes, :comments, :shares, :saves, :clicks, now())
 """
 
+# The full product's own allowlist, separate from SHARED_PLATFORMS on purpose:
+# YouTube was added here by the owner's decision (2026-12-15), and must still
+# not appear in social_post_metrics, whose NOT NULL columns would show the
+# metrics YouTube never reports as zeros.
+PRODUCT_PLATFORMS = ("instagram", "facebook", "threads", "youtube")
+
+# table -> (columns, SELECT producing exactly those columns). Parents first:
+# the order is the insert order, and children reference posts.
+#
+# The CASEs undo hardcoded zeros. The Instagram, Facebook and Threads ingesters
+# store 0 for metrics the platform has no such number for (see each module's
+# docstring and migration 0030); a reader would take that for "nobody saved it".
+PRODUCT_TABLES: dict[str, tuple[str, str]] = {
+    "posts": (
+        "id, platform, content_type, posted_at, caption, permalink",
+        """
+        SELECT id, platform, content_type, posted_at, caption, permalink
+        FROM social_post
+        WHERE platform = ANY(%(platforms)s)
+        """,
+    ),
+    "post_metrics_history": (
+        "post_id, captured_at, views, impressions, reach, likes, comments, shares, saves, clicks",
+        """
+        SELECT s.social_post_id, s.captured_at, s.views,
+               CASE WHEN p.platform <> 'instagram' THEN s.impressions END,
+               CASE WHEN p.platform <> 'threads' THEN s.reach END,
+               s.likes, s.comments, s.shares,
+               CASE WHEN p.platform NOT IN ('facebook', 'threads') THEN s.saves END,
+               CASE WHEN p.platform NOT IN ('instagram', 'threads') THEN s.clicks END
+        FROM social_metrics_snapshot s
+        JOIN social_post p ON p.id = s.social_post_id
+        WHERE p.platform = ANY(%(platforms)s)
+        """,
+    ),
+    "follower_history": (
+        "platform, day, followers, read_at",
+        """
+        SELECT platform, day, followers, followers_fetched_at
+        FROM social_account_daily
+        WHERE platform = ANY(%(platforms)s) AND followers IS NOT NULL
+        """,
+    ),
+    # fetched_at is NULL on a row only the follower job wrote (migration 0035):
+    # that day has no YouTube analytics, so it gets no row here.
+    "youtube_channel_daily": (
+        "day, views, watch_minutes, avg_view_seconds, subscribers_gained, "
+        "subscribers_lost, likes, comments, shares",
+        """
+        SELECT day, views, watch_minutes, avg_view_seconds, subscribers_gained,
+               subscribers_lost, likes, comments, shares
+        FROM social_account_daily
+        WHERE platform = 'youtube' AND fetched_at IS NOT NULL
+        """,
+    ),
+    "youtube_video_daily": (
+        "post_id, day, views, watch_minutes, avg_view_seconds, subscribers_gained, "
+        "subscribers_lost, likes, comments, shares",
+        """
+        SELECT d.social_post_id, d.day, d.views, d.watch_minutes, d.avg_view_seconds,
+               d.subscribers_gained, d.subscribers_lost, d.likes, d.comments, d.shares
+        FROM social_post_daily d
+        JOIN social_post p ON p.id = d.social_post_id
+        WHERE p.platform = 'youtube'
+        """,
+    ),
+    "youtube_traffic_daily": (
+        "day, source_type, views, watch_minutes",
+        """
+        SELECT day, source_type, views, watch_minutes
+        FROM social_traffic_source_daily
+        WHERE platform = 'youtube'
+        """,
+    ),
+}
+
+
+def refresh_product(source: Connection, target: Connection) -> dict[str, int]:
+    """Replace every product table from the warehouse. The caller owns both
+    transactions; `source` must be REPEATABLE READ, so that a post ingested
+    mid-refresh cannot give a history row whose post was not copied.
+
+    Streams through COPY: the history grows by a row per post per day.
+    """
+    # TRUNCATE waits for every open read. Without a limit, one forgotten open
+    # transaction in a reader's SQL client would hang this job - and then every
+    # other reader queued behind it - indefinitely.
+    target.execute(text("SET LOCAL lock_timeout = '60s'"))
+    target.execute(text(f"TRUNCATE {', '.join(PRODUCT_TABLES)}"))
+
+    source_raw = source.connection.driver_connection
+    target_raw = target.connection.driver_connection
+    counts: dict[str, int] = {}
+    for table, (columns, select) in PRODUCT_TABLES.items():
+        counts[table] = 0
+        with (
+            source_raw.cursor(name=f"share_{table}") as reader,
+            target_raw.cursor() as writer,
+            writer.copy(f"COPY {table} ({columns}) FROM STDIN") as copy,
+        ):
+            reader.execute(select, {"platforms": list(PRODUCT_PLATFORMS)})
+            for row in reader:
+                copy.write_row(row)
+                counts[table] += 1
+    return counts
+
 
 def run() -> int:
     source_settings = load_settings()
@@ -104,6 +220,21 @@ def run() -> int:
             conn.execute(text(INSERT_SQL), rows)
 
     print(f"refreshed social_share.social_post_metrics: {len(rows)} row(s)")
+
+    snapshot_engine = source_engine.execution_options(isolation_level="REPEATABLE READ")
+    try:
+        with snapshot_engine.connect() as source, target_engine.begin() as target:
+            counts = refresh_product(source, target)
+    except (SQLAlchemyError, psycopg.Error) as exc:
+        print(
+            f"social_post_metrics is refreshed, but the full product is NOT: {exc}\n"
+            "  If a table is missing, run deploy/postgres-init/02-social-share-tables.sql "
+            "(deploy/CLAUDE.md, 'Social share database').",
+            file=sys.stderr,
+        )
+        return 1
+    for table, count in counts.items():
+        print(f"refreshed social_share.{table}: {count} row(s)")
     return 0
 
 
